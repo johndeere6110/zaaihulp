@@ -33,6 +33,38 @@ op via een klein script in die sheet. Eenmalig instellen, daarna gaat het vanzel
   "Uitgenodigd voor een groep? Plak de code"; één tik op **Plakken** en de app vraagt alleen nog de naam.
   Lukt plakken niet, dan kan de code ook in Instellingen → Groep.
 
+## 5. Groepsbeheer: wie mag meedoen (eenmalig instellen)
+Sinds deze versie kent het script elke telefoon. Nieuwe telefoons moeten door jou worden toegestaan, in dezelfde
+**beheerapp** als de Perceelkaart: [johndeere6110.github.io/groepsbeheer](https://johndeere6110.github.io/groepsbeheer/).
+Zo zet je het aan:
+
+1. **Nieuw script plakken.** In de sheet: Uitbreidingen → Apps Script, alles vervangen door de nieuwe
+   [`apps-script.gs`](apps-script.gs) en opslaan.
+2. **Scripteigenschappen** (Projectinstellingen → Scripteigenschappen → toevoegen):
+   - `BEHEERCODE`: een eigen code van minstens 6 tekens, **niet** gelijk aan de groepscode. Daarmee beheer je de telefoons.
+   - `MELD_URL`: `https://script.google.com/macros/s/AKfycbwvpJ9aJ9BlLKfXnX-a8X6Hk7NOIiJP6vvBKVMMVMqVA5obgfalAXxWQtTRpVGwgNUptQ/exec`
+     (het script van de Perceelkaart: dat stuurt de pushmelding en de mail).
+   - `MELD_CODE`: de **BEHEERCODE van de Perceelkaart-groep** (niet die van de Zaaihulp).
+   Zonder `MELD_URL`/`MELD_CODE` werkt het ook: dan krijg je bij een nieuwe telefoon zelf een mail van dit script.
+3. **`beheerInstellen` uitvoeren:** kies bovenaan in de editor de functie `beheerInstellen` en klik op *Uitvoeren*.
+   Dat maakt het blad **apparaten** (met iedereen die al meedeed, op *toegestaan*) en Google vraagt toestemming voor
+   mail en externe verzoeken: kies je account → *Geavanceerd* → *Ga naar …* → *Toestaan*.
+4. **Nieuwe versie uitrollen:** Implementeren → *Implementaties beheren* → potloodje → Versie: **Nieuwe versie** →
+   Implementeren. Zo blijft de URL hetzelfde.
+5. **In de beheerapp:** **+ Groep** → kies **Zaaihulp** (de URL staat er al) → vul de beheercode van de Zaaihulp in.
+
+Hoe het daarna werkt:
+- De eerste **14 dagen** (overgang) worden telefoons die nog niet bekend zijn vanzelf toegestaan, zodat iedereen die al
+  meedeed gewoon doorwerkt. Je krijgt per telefoon wel een melding. Wil je eerder stoppen: in de beheerapp *Overgang stoppen*.
+- Daarna komt een nieuwe telefoon op **wacht**: hij krijgt niks van de groep en verstuurt niks, tot jij hem toestaat. In de
+  beheerapp kun je ook kiezen dat nieuwe telefoons alvast mogen **kijken**: dan zien ze de groep, maar wat ze invullen blijft
+  op hun telefoon tot jij ze toestaat (daarna gaat het vanzelf mee).
+- **Geblokkeerd**: die telefoon krijgt en verstuurt niks meer. Wat er op de telefoon staat, blijft daar wel.
+- In het blad **apparaten** zie je per telefoon de naam, het toestel, de status, wanneer hij er bij kwam en het laatst
+  langs kwam. De status kun je daar ook met de hand veranderen (`toegestaan`, `wacht` of `geblokkeerd`).
+- Na 10 verkeerde beheercodes binnen een uur is het beheer een uur dicht (ook met de goede code) en krijg je een mail.
+  De app zelf werkt dan gewoon door.
+
 ## Beheer
 - Alles staat in het blad **data**. Kolom *omschrijving* is leesbaar, kolom *data* is voor de app.
 - **Overzicht: bladen `goed` en `twijfel`.** Het script maakt die na elke keer bijwerken opnieuw. In **goed** staan alle

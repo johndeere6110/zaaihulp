@@ -3169,6 +3169,24 @@ h2 .sum.warn { color: var(--warn); }
   }
   const groepOk = () => !!(groepUrl() && groepActief() && String(groep.code || "").trim());
   let groepBezig = false, groepFout = "", groepLaatst = store.get("groepData", {}).ts || 0, groepTimer = null, groepTerug = 0;
+  // Groepsbeheer (zie de afspraak in de Perceelkaart, groep/BEHEER-AFSPRAAK.md): het script kent elke telefoon (apparaat-id)
+  // en kan hem laten wachten, alleen laten kijken of blokkeren. Alleen kijken = wel ophalen, niks versturen.
+  let groepAlleenKijken = false;
+  const TOEGANG_FOUT = ["code", "wacht", "geblokkeerd", "kijken"];
+  // Toestel kort omschreven, zodat de beheerder ziet wie er bij komt ("Android 14 · SM-S911B", "iPhone · iOS 18", "Windows · pc")
+  let toestelModel = "";
+  try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) navigator.userAgentData.getHighEntropyValues(["model"]).then(v => { toestelModel = String(v.model || "").trim(); }).catch(() => {}); } catch (e) {}
+  function toestelTxt() {
+    const ua = navigator.userAgent || "";
+    let m = /Android (\d+(\.\d+)?)/.exec(ua);
+    if (m) return ("Android " + m[1] + (toestelModel ? " · " + toestelModel : "")).slice(0, 60);
+    if (/iPhone|iPad/.test(ua)) { m = /OS (\d+)[_\d]* like Mac/.exec(ua); return (/iPad/.test(ua) ? "iPad" : "iPhone") + (m ? " · iOS " + m[1] : ""); }
+    if (/Macintosh/.test(ua)) return navigator.maxTouchPoints > 1 ? "iPad" : "Mac";
+    if (/Windows/.test(ua)) return "Windows · pc";
+    return /Linux/.test(ua) ? "Linux" : "onbekend";
+  }
+  // Wie dit is: bij elke aanvraag mee (apparaat-id is de bestaande groep.apparaat)
+  const wieIk = () => ({ apparaat: groep.apparaat, naam: String(groep.naam || "").trim(), toestel: toestelTxt() });
   // Regels van dit toestel die in de sheet weer aan staan (beheerder haalde "weg" weg), maar hier niet meer: terugzetten
   function zetTerugUitGroep(rijen) {
     let n = 0;
@@ -3200,7 +3218,8 @@ h2 .sum.warn { color: var(--warn); }
   }
   async function groepVraag(opts) {
     const ac = typeof AbortController === "function" ? new AbortController() : null, t = ac ? setTimeout(() => ac.abort(), 20000) : null;
-    try { const res = await fetch(groepUrl() + (opts ? "" : "?code=" + encodeURIComponent(groep.code.trim())), Object.assign({ signal: ac ? ac.signal : undefined, cache: "no-store" }, opts || {})); return await res.json(); }
+    const w = wieIk(), q = opts ? "" : "?code=" + encodeURIComponent(groep.code.trim()) + "&apparaat=" + encodeURIComponent(w.apparaat) + "&naam=" + encodeURIComponent(w.naam) + "&toestel=" + encodeURIComponent(w.toestel);
+    try { const res = await fetch(groepUrl() + q, Object.assign({ signal: ac ? ac.signal : undefined, cache: "no-store" }, opts || {})); return await res.json(); }
     finally { if (t) clearTimeout(t); }
   }
   // Versturen wat nieuw of veranderd is (en weggehaald als het hier weg is), daarna alles van de groep ophalen
@@ -3214,26 +3233,36 @@ h2 .sum.warn { color: var(--warn); }
       const url = groepUrl(), verstuurd = groep.url === url ? store.get("groepVerstuurd", {}) : {}, nu = mijnRijen(), hierBijStart = new Set(nu.map(r => r.id)), stuur = [], nieuwV = {};
       nu.forEach(r => { const h = rijHash(r); nieuwV[r.id] = h; if (verstuurd[r.id] !== h) stuur.push(Object.assign({ apparaat: groep.apparaat }, r)); });
       Object.keys(verstuurd).forEach(id => { if (!(id in nieuwV)) stuur.push({ id, apparaat: groep.apparaat, weg: true }); });
+      // Versturen. Mag deze telefoon nog alleen kijken, dan stopt het hier: niks versturen en "verstuurd" niet bijwerken,
+      // zodat je wijzigingen bewaard blijven en meegaan zodra de beheerder je toestaat. Mislukt het, dan blijft
+      // "verstuurd" ook zoals het was (de samenvoeg-basis wordt pas bijgewerkt als alles is aangekomen).
+      let kijkenBijSturen = false;
       for (let i = 0; i < stuur.length; i += 200) {
-        const a = await groepVraag({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ code: groep.code.trim(), rijen: stuur.slice(i, i + 200) }) });
-        if (!a || !a.ok) throw new Error(a && a.fout === "code" ? "code" : "server");
+        const a = await groepVraag({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ code: groep.code.trim(), rijen: stuur.slice(i, i + 200) }, wieIk())) });
+        if (a && !a.ok && a.fout === "kijken") { kijkenBijSturen = true; break; }
+        if (!a || !a.ok) throw new Error(a && TOEGANG_FOUT.includes(a.fout) ? a.fout : "server");
       }
-      store.set("groepVerstuurd", nieuwV);
+      if (!kijkenBijSturen) store.set("groepVerstuurd", nieuwV);
       if (groep.url !== url) { groep.url = url; store.set("groep", groep); }
       const b = await groepVraag();
-      if (!b || !b.ok || !Array.isArray(b.rijen)) throw new Error(b && b.fout === "code" ? "code" : "server");
+      // Fout (wacht, geblokkeerd, server…) is nooit een lege groep: dan blijft alles hier zoals het is
+      if (!b || !b.ok || !Array.isArray(b.rijen)) throw new Error(b && TOEGANG_FOUT.includes(b.fout) ? b.fout : "server");
+      groepAlleenKijken = !!b.alleenKijken || kijkenBijSturen;
       groepRijen = b.rijen.map(r => { let d = r.data; if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { d = null; } } return Object.assign({}, r, { data: d }); }).filter(r => r.data);
       groepLaatst = Date.now();
       try { localStorage.setItem("groepData", JSON.stringify({ rijen: groepRijen, ts: groepLaatst })); } catch (e) {}
       // Alleen wat al vóór dit bijwerken hier weg was (niet wat je net weghaalde) en nog steeds niet hier staat
       const nuHier = new Set(mijnRijen().map(r => r.id));
-      const terug = groepRijen.filter(r => r.apparaat === groep.apparaat && !hierBijStart.has(r.id) && !nuHier.has(r.id));
+      // Alleen kijken: wat je hier weghaalde is nog niet verstuurd en staat dus nog in de groep: dan niks terugzetten
+      const terug = groepAlleenKijken ? [] : groepRijen.filter(r => r.apparaat === groep.apparaat && !hierBijStart.has(r.id) && !nuHier.has(r.id));
       groepTerug = zetTerugUitGroep(terug);
       // Meldingen over regels die er niet meer zijn of intussen zijn aangepast: opruimen (gaan bij het volgende bijwerken als verwijderd naar de sheet)
       // Eigen melding of "klopt wel" die al in de sheet stond maar daar nu niet meer actief is (beheerder zette iets in "weg"
       // of haalde de rij weg): hier ook vergeten, anders zie je op dit toestel iets anders dan de rest van de groep
       const actiefHier = new Set(groepRijen.filter(r => r.apparaat === groep.apparaat).map(r => r.id));
-      const uitgezet = id => hierBijStart.has(id) && !actiefHier.has(id);
+      // (alleen wat echt al verstuurd was: een melding die nog niet weg mocht, bv. bij alleen kijken, telt niet)
+      const verstuurdNu = store.get("groepVerstuurd", {});
+      const uitgezet = id => (id in verstuurdNu) && !actiefHier.has(id);
       const goed = goedMap();
       const nogGeldig = meldingen.filter(x => groepRijen.some(r => r.id === x.over && dHash(r.data) === x.hash) && !opgeheven(goed, x.over, x.hash, x.ts) && !uitgezet("melding:" + groep.apparaat + ":" + x.over));
       // Eigen "klopt wel" alleen bewaren zolang die regel hier nog zo bestaat
@@ -3250,7 +3279,13 @@ h2 .sum.warn { color: var(--warn); }
       }
       updateZ(); updateK(); updateAp(); refreshAllPickers(); renderRec();
     } catch (e) {
-      groepFout = e && e.message === "code" ? "De groepscode klopt niet." : "Bijwerken lukte niet (geen verbinding of de groep is even niet bereikbaar). Later opnieuw.";
+      const f = e && e.message;
+      groepFout = f === "code" ? "De groepscode klopt niet."
+        : f === "wacht" ? "Wacht op goedkeuring van de beheerder: die heeft een melding gekregen. Zodra hij je toestaat, haalt de app de groep vanzelf op. Wat je hier invult blijft bewaard."
+        : f === "geblokkeerd" ? "Deze telefoon mag niet (meer) meedoen met de groep. Vraag het de beheerder. Wat hier staat blijft bewaard."
+        : f === "kijken" ? "Je mag nog alleen kijken: wat je hier verandert gaat pas naar de groep als de beheerder je toestaat."
+        : "Bijwerken lukte niet (geen verbinding of de groep is even niet bereikbaar). Later opnieuw.";
+      if (f === "wacht" || f === "geblokkeerd") groepAlleenKijken = false;
     }
     groepBezig = false; renderGroep();
   }
@@ -3278,8 +3313,9 @@ h2 .sum.warn { color: var(--warn); }
     if (!String(groep.code || "").trim()) { st.textContent = "Vul de groepscode in (of open de groepslink die je kreeg)."; st.className = "hint bkwarn"; return; }
     const anderen = groepRijen.filter(r => r.apparaat !== groep.apparaat), wie = new Set(anderen.map(r => r.van || r.apparaat));
     const tijd = groepLaatst ? new Date(groepLaatst).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-    st.className = "hint" + (groepFout ? " bkwarn" : "");
+    st.className = "hint" + (groepFout || groepAlleenKijken ? " bkwarn" : "");
     st.textContent = groepBezig ? "Bezig met bijwerken…" : (groepFout ? groepFout + " " : "") +
+      (groepAlleenKijken && !groepFout ? "Alleen kijken: de beheerder heeft je nog niet toegestaan. Wat je hier verandert blijft op deze telefoon en gaat mee zodra je toegestaan bent. " : "") +
       (groepTerug ? groepTerug + (groepTerug === 1 ? " regel" : " regels") + " uit de groep teruggezet. " : "") + (groepLaatst ? "Bijgewerkt " + tijd + ": " + (anderen.length ? anderen.length + (anderen.length === 1 ? " regel" : " regels") + " van " + wie.size + (wie.size === 1 ? " ander" : " anderen") + " in de groep. Waar je ze vindt: " + waar(anderen) + "." : "nog niks van anderen in de groep.") : "Nog niet bijgewerkt.");
   }
   function renderGrLijst() {
