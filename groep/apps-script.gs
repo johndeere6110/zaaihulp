@@ -16,8 +16,11 @@
  * Blad "apparaten": elke telefoon (app-installatie) die met de groep praat, met status toegestaan / wacht / geblokkeerd.
  *   Nieuwe telefoons komen op "wacht" en krijgen niks (of alleen kijken) tot de beheerder ze toestaat. Beheren gaat in de
  *   beheerapp https://johndeere6110.github.io/groepsbeheer/ (met de BEHEERCODE uit de scripteigenschappen), of hier met de
- *   hand in de kolom status. Een nieuwe telefoon geeft een seintje aan het meldpunt van de Perceelkaart (MELD_URL en
- *   MELD_CODE), of anders een mail. Zie groep/HANDLEIDING.md en de afspraak in de Perceelkaart (groep/BEHEER-AFSPRAAK.md).
+ *   hand in de kolom status. Zie groep/HANDLEIDING.md en de afspraak in de Perceelkaart (groep/BEHEER-AFSPRAAK.md).
+ * Meldingen: dit script doet ze zelf, los van de Perceelkaart. Bij een nieuwe telefoon bewaart het een bericht, stuurt het
+ *   een pushmelding naar de telefoons in blad "beheer" (aangemeld via de beheerapp, eigen VAPID-sleutel in de
+ *   scripteigenschappen VAPID_D en VAPID_PUB) en mailt het de eigenaar (tenzij MAIL = "nee"). MELD_URL en MELD_CODE worden
+ *   niet meer gebruikt; staan ze er nog, dan negeert het script ze.
  * Slot: na 10 verkeerde beheercodes binnen een uur is het beheer een uur dicht (fout "dicht", met tot) en komt er een mail.
  *
  * @OnlyCurrentDoc
@@ -26,6 +29,8 @@ const BLAD = 'data';
 const KOP = ['id', 'soort', 'omschrijving', 'van', 'apparaat', 'bijgewerkt', 'weg', 'data'];
 const APPBLAD = 'apparaten';
 const APPKOP = ['apparaat', 'naam', 'toestel', 'status', 'eerst gezien', 'laatst gezien', 'opmerking'];
+const BEHBLAD = 'beheer';
+const BEHKOP = ['endpoint', 'p256dh', 'auth', 'sinds', 'laatste push'];
 const APPNAAM = 'Zaaihulp';
 const SITE_URL = 'https://johndeere6110.github.io/zaaihulp/';
 const BEHEER_URL = 'https://johndeere6110.github.io/groepsbeheer/';
@@ -123,26 +128,33 @@ function toegang_(info, schrijven) {
   if (nieuwStand_() === 'kijken') return schrijven ? { fout: 'kijken' } : { alleenKijken: true };
   return { fout: 'wacht' };
 }
-// Nieuwe telefoon: seintje naar het meldpunt (Perceelkaart-script: push en mail), of anders zelf mailen.
-// Altijd in try/catch: een melding mag het bijwerken van de app nooit laten mislukken.
+// Nieuwe telefoon: zelf een bericht bewaren, zelf de pushmelding sturen en zelf mailen (MAIL niet "nee").
+// Elk stuk apart in try/catch: mislukt de push, dan gaat de mail gewoon door (en andersom), en een melding mag het
+// bijwerken van de app nooit tegenhouden. MELD_URL/MELD_CODE (het oude meldpunt van de Perceelkaart) worden genegeerd.
 function meldNieuw_(naam, toestel, status) {
+  let tekst = '';
   try {
     const wie = (naam || 'Iemand zonder naam') + (toestel ? ' (' + toestel + ')' : '');
     const wat = status === 'toegestaan' ? 'vanzelf toegestaan (overgangstijd)' : nieuwStand_() === 'kijken' ? 'mag alleen kijken tot jij hem toestaat' : 'wacht op jouw goedkeuring';
-    const tekst = wie + ': ' + wat + '.', mail = props_().getProperty('MAIL') !== 'nee';
-    const url = props_().getProperty('MELD_URL'), code = props_().getProperty('MELD_CODE');
-    if (url && code) {
-      UrlFetchApp.fetch(url, { method: 'post', contentType: 'text/plain', muteHttpExceptions: true,
-        payload: JSON.stringify({ beheer: code, actie: 'melding', app: APPNAAM, titel: 'nieuwe telefoon', tekst: tekst, mail: mail }) });
-    } else if (mail) {
+    tekst = wie + ': ' + wat + '.';
+    bericht_(APPNAAM + ': nieuwe telefoon', tekst, APPNAAM);
+  } catch (x) {}
+  try { pushBeheer_(); } catch (x) { /* push mislukt: de mail gaat gewoon door */ }
+  try {
+    if (tekst && props_().getProperty('MAIL') !== 'nee')
       MailApp.sendEmail(Session.getEffectiveUser().getEmail(), APPNAAM + ': nieuwe telefoon in de groep', tekst + '\n\nToestaan of blokkeren: ' + BEHEER_URL);
-    }
-  } catch (x) { /* melding mag het bijwerken nooit tegenhouden */ }
+  } catch (x) { /* mail mislukt: de app werkt gewoon door */ }
 }
 
 // Ophalen: alle regels die niet "weg" zijn (alleen voor toegestane telefoons, of alleen kijken)
+// Beheerapp: ?beheer=<beheercode>&berichten=<sinds> geeft de berichten van na dat moment (voor de pushmelding).
 function doGet(e) {
   const p = (e && e.parameter) || {};
+  if (p.beheer != null) {
+    const bt = beheerToegang_(p.beheer);
+    if (bt.fout) return antwoord_({ ok: false, fout: bt.fout, tot: bt.tot });
+    return antwoord_({ ok: true, berichten: berichtenSinds_(Number(p.berichten || 0)) });
+  }
   if (!codeOk_(p.code)) return antwoord_({ ok: false, fout: 'code' });
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -196,8 +208,10 @@ function doPost(e) {
 }
 
 // ---------- Beheer (de beheerapp, met de BEHEERCODE) ----------
-// Acties: lijst (standaard), zet {apparaat, status}, weg {apparaat}, instelling {nieuw, mail}, overgangStop.
-// Antwoord altijd de lijst. "namen" = aantal actieve regels in blad data van dat apparaat.
+// Acties: lijst (standaard), zet {apparaat, status}, weg {apparaat}, instelling {nieuw, mail}, overgangStop,
+// abonnement {abonnement} (pushmeldingen aan voor deze telefoon), afmelden {endpoint}, test (testmelding).
+// Antwoord altijd de lijst, met vapid (openbare sleutel voor het abonnement) en aangemeld (staat endpoint in blad beheer).
+// "namen" = aantal actieve regels in blad data van dat apparaat.
 function beheer_(b) {
   const bt = beheerToegang_(b.beheer);
   if (bt.fout) return antwoord_({ ok: false, fout: bt.fout, tot: bt.tot });
@@ -216,6 +230,18 @@ function beheer_(b) {
       if (b.mail === 'ja' || b.mail === 'nee') props_().setProperty('MAIL', b.mail);
     } else if (actie === 'overgangStop') {
       props_().setProperty('OVERGANG_TOT', String(Date.now() - 1));
+    } else if (actie === 'abonnement') {
+      const a = b.abonnement || {}, k = a.keys || {};
+      if (!/^https:\/\//.test(String(a.endpoint || ''))) return antwoord_({ ok: false, fout: 'abonnement' });
+      const bs = blad_(BEHBLAD, BEHKOP), bv = bs.getDataRange().getValues();
+      for (let i = bv.length - 1; i >= 1; i--) if (String(bv[i][0]) === a.endpoint) bs.deleteRow(i + 1);
+      bs.appendRow([String(a.endpoint), String(k.p256dh || ''), String(k.auth || ''), new Date(), '']);
+    } else if (actie === 'afmelden') {
+      const bs = blad_(BEHBLAD, BEHKOP), bv = bs.getDataRange().getValues();
+      for (let i = bv.length - 1; i >= 1; i--) if (String(bv[i][0]) === String(b.endpoint || '')) bs.deleteRow(i + 1);
+    } else if (actie === 'test') {
+      bericht_(APPNAAM + ': testmelding', 'De meldingen van de ' + APPNAAM + ' werken.', APPNAAM);
+      try { pushBeheer_(); } catch (x) {}
     }
     const v = sh.getDataRange().getValues(), d = blad_().getDataRange().getValues(), aantal = {}, apparaten = [];
     for (let i = 1; i < d.length; i++) if (d[i][0] && !String(d[i][6]).trim()) { const a = String(d[i][4]); aantal[a] = (aantal[a] || 0) + 1; }
@@ -224,8 +250,23 @@ function beheer_(b) {
       apparaten.push({ apparaat: String(r[0]), naam: String(r[1]), toestel: String(r[2]), status: STATUSSEN.indexOf(String(r[3]).trim().toLowerCase()) >= 0 ? String(r[3]).trim().toLowerCase() : 'wacht',
         eerst: r[4] instanceof Date ? r[4].getTime() : 0, laatst: r[5] instanceof Date ? r[5].getTime() : 0, opmerking: String(r[6] || ''), namen: aantal[String(r[0])] || 0 });
     }
-    return antwoord_({ ok: true, apparaten: apparaten, nieuw: nieuwStand_(), mail: props_().getProperty('MAIL') !== 'nee', overgangTot: overgangTot_(), nu: Date.now() });
+    const bs = blad_(BEHBLAD, BEHKOP).getDataRange().getValues();
+    const aangemeld = !!b.endpoint && bs.some(function (r, i) { return i > 0 && String(r[0]) === String(b.endpoint); });
+    return antwoord_({ ok: true, apparaten: apparaten, nieuw: nieuwStand_(), mail: props_().getProperty('MAIL') !== 'nee',
+      overgangTot: overgangTot_(), nu: Date.now(), vapid: vapid_().pub, aangemeld: aangemeld });
   } finally { lock.releaseLock(); }
+}
+
+// Berichten voor de pushmelding (de push zelf is leeg; de beheerapp haalt de tekst hier op). Laatste 20, max. 7 dagen.
+function bericht_(titel, tekst, app) {
+  const p = props_(), nu = Date.now();
+  let l = []; try { l = JSON.parse(p.getProperty('BERICHTEN') || '[]'); } catch (x) {}
+  l.push({ id: 'b' + nu + Math.floor(Math.random() * 1000), t: nu, titel: titel, tekst: tekst, app: app || '' });
+  p.setProperty('BERICHTEN', JSON.stringify(l.filter(function (x) { return nu - x.t < 7 * DAG; }).slice(-20)));
+}
+function berichtenSinds_(sinds) {
+  let l = []; try { l = JSON.parse(props_().getProperty('BERICHTEN') || '[]'); } catch (x) {}
+  return l.filter(function (b) { return b.t > sinds; });
 }
 
 // ---------- Overzicht: bladen "goed" en "twijfel" ----------
@@ -272,12 +313,105 @@ function schrijf_(naam, kop, rijen) {
 }
 // Met de hand starten vanuit de editor (eerste keer, of als je de bladen kwijt bent)
 function overzichtNu() { overzicht_(); }
-// Eén keer met de hand uitvoeren na het plakken: maakt blad apparaten (met wie er al meedoet, 14 dagen overgang) en vraagt
-// alvast de toestemmingen voor mail en externe verzoeken (het seintje naar het meldpunt).
+// Met de hand uitvoeren na het plakken: maakt blad apparaten (met wie er al meedoet, 14 dagen overgang), blad beheer en de
+// eigen VAPID-sleutel, en vraagt alvast de toestemmingen voor mail en externe verzoeken (de pushmeldingen).
+// Mag vaker uitgevoerd worden: wat er al is, blijft zoals het is (bladen, telefoons, sleutel en overgang).
 function beheerInstellen() {
-  appBlad_();
+  appBlad_(); blad_(BEHBLAD, BEHKOP); vapid_();
   try { MailApp.getRemainingDailyQuota(); UrlFetchApp.fetch(SITE_URL, { muteHttpExceptions: true }); } catch (x) {}
 }
 // Jij past iets aan in blad "data" (bv. kolom weg): overzicht meteen bijwerken. Werkt na opslaan, zonder nieuwe implementatie.
 // (Een hele rij verwijderen telt hier niet als wijziging: dan bij het volgende bijwerken, of overzichtNu uitvoeren.)
 function onEdit(e) { if (e && e.range && e.range.getSheet().getName() === BLAD) overzicht_(); }
+
+// ---------- Pushmelding naar de beheerder (Web Push, VAPID; zelfde manier als het Werkplaatsbord) ----------
+// Lege push naar alle telefoons in blad beheer. Weg-abonnementen (404/410) worden opgeruimd.
+function pushBeheer_() {
+  const sh = blad_(BEHBLAD, BEHKOP), v = sh.getDataRange().getValues(), doelen = [];
+  for (let i = v.length - 1; i >= 1; i--) if (/^https:\/\//.test(String(v[i][0]))) doelen.push({ rij: i + 1, endpoint: String(v[i][0]) });
+  if (!doelen.length) return [];
+  const sl = vapid_(), jwt = {};
+  const verzoeken = doelen.map(function (t) {
+    const aud = t.endpoint.match(/^https:\/\/[^\/]+/)[0];
+    jwt[aud] = jwt[aud] || vapidJwt_(aud, sl);
+    return { url: t.endpoint, method: 'post', payload: '', muteHttpExceptions: true,
+      headers: { Authorization: 'vapid t=' + jwt[aud] + ', k=' + sl.pub, TTL: '86400', Urgency: 'high' } };
+  });
+  const codes = UrlFetchApp.fetchAll(verzoeken).map(function (r) { return r.getResponseCode(); });
+  doelen.forEach(function (t, i) { if (codes[i] >= 200 && codes[i] < 300) sh.getRange(t.rij, 5).setValue(new Date()); });
+  doelen.forEach(function (t, i) { if (codes[i] === 404 || codes[i] === 410) sh.deleteRow(t.rij); }); // van onder naar boven
+  return codes;
+}
+
+// ---------- VAPID: ECDSA P-256 (ES256) met BigInt; k volgens RFC 6979 (HMAC-SHA256), dus geen toevalsgetal nodig ----------
+const B0 = BigInt(0), B1 = BigInt(1), B2 = BigInt(2), B3 = BigInt(3);
+const EC_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+const EC_N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+const EC_A = EC_P - B3;
+const EC_G = [BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'), BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')];
+function ecMod_(a, m) { const r = a % m; return r < B0 ? r + m : r; }
+function ecInv_(a, m) {
+  let lm = B1, hm = B0, low = ecMod_(a, m), high = m;
+  while (low > B1) { const q = high / low, nm = hm - lm * q, nw = high - low * q; hm = lm; high = low; lm = nm; low = nw; }
+  return ecMod_(lm, m);
+}
+function ecAdd_(p, q) {
+  if (!p) return q; if (!q) return p;
+  let l;
+  if (p[0] === q[0]) {
+    if (ecMod_(p[1] + q[1], EC_P) === B0) return null;
+    l = ecMod_(B3 * p[0] * p[0] + EC_A, EC_P) * ecInv_(B2 * p[1], EC_P);
+  } else l = ecMod_(q[1] - p[1], EC_P) * ecInv_(q[0] - p[0], EC_P);
+  l = ecMod_(l, EC_P);
+  const x = ecMod_(l * l - p[0] - q[0], EC_P);
+  return [x, ecMod_(l * (p[0] - x) - p[1], EC_P)];
+}
+function ecMul_(k, p) { let r = null, a = p; while (k > B0) { if (k & B1) r = ecAdd_(r, a); a = ecAdd_(a, a); k >>= B1; } return r; }
+function ub_(b) { return b.map(function (x) { return x & 255; }); }
+function sb_(b) { return b.map(function (x) { return x > 127 ? x - 256 : x; }); }
+function bigVan_(b) { let h = ''; b.forEach(function (x) { h += (x & 255).toString(16).padStart(2, '0'); }); return BigInt('0x' + (h || '0')); }
+function bytesVan_(n, len) { const h = n.toString(16).padStart(len * 2, '0'), r = []; for (let i = 0; i < len; i++) r.push(parseInt(h.substr(i * 2, 2), 16)); return r; }
+function sha256_(b) { return ub_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, sb_(b))); }
+function hmac_(key, data) { return ub_(Utilities.computeHmacSha256Signature(sb_(data), sb_(key))); }
+function utf8_(s) { return ub_(Utilities.newBlob(String(s)).getBytes()); }
+function b64u_(b) { return Utilities.base64EncodeWebSafe(sb_(b)).replace(/=+$/, ''); }
+function ecdsaTeken_(d, bericht) {
+  const z = bigVan_(sha256_(bericht)), x = bytesVan_(d, 32), h = bytesVan_(ecMod_(z, EC_N), 32);
+  let V = [], K = [];
+  for (let i = 0; i < 32; i++) { V.push(1); K.push(0); }
+  K = hmac_(K, V.concat([0], x, h)); V = hmac_(K, V);
+  K = hmac_(K, V.concat([1], x, h)); V = hmac_(K, V);
+  for (;;) {
+    V = hmac_(K, V);
+    const k = bigVan_(V);
+    if (k > B0 && k < EC_N) {
+      const r = ecMod_(ecMul_(k, EC_G)[0], EC_N);
+      if (r !== B0) { const s = ecMod_(ecInv_(k, EC_N) * (z + r * d), EC_N); if (s !== B0) return bytesVan_(r, 32).concat(bytesVan_(s, 32)); }
+    }
+    K = hmac_(K, V.concat([0])); V = hmac_(K, V);
+  }
+}
+// Sleutelpaar, gemaakt bij het eerste gebruik (scripteigenschappen VAPID_D en VAPID_PUB). Niet veranderen:
+// dan moet de beheerder de meldingen opnieuw aanzetten.
+function vapid_() {
+  const props = props_();
+  let d = props.getProperty('VAPID_D'), pub = props.getProperty('VAPID_PUB');
+  if (!d || !pub) {
+    const lock = LockService.getDocumentLock(); lock.waitLock(20000); // niet het scriptslot: dat kan beheer_ al hebben
+    try {
+      d = props.getProperty('VAPID_D'); pub = props.getProperty('VAPID_PUB');
+      if (!d || !pub) {
+        const zaad = utf8_([Utilities.getUuid(), Utilities.getUuid(), Utilities.getUuid(), Date.now(), Math.random(), Math.random()].join('|'));
+        const dn = ecMod_(bigVan_(sha256_(zaad)), EC_N - B1) + B1, Q = ecMul_(dn, EC_G);
+        d = dn.toString(16); pub = b64u_([4].concat(bytesVan_(Q[0], 32), bytesVan_(Q[1], 32)));
+        props.setProperties({ VAPID_D: d, VAPID_PUB: pub });
+      }
+    } finally { lock.releaseLock(); }
+  }
+  return { d: BigInt('0x' + d), pub: pub };
+}
+function vapidJwt_(aud, sl) {
+  const kop = b64u_(utf8_(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const inh = b64u_(utf8_(JSON.stringify({ aud: aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: SITE_URL })));
+  return kop + '.' + inh + '.' + b64u_(ecdsaTeken_(sl.d, utf8_(kop + '.' + inh)));
+}

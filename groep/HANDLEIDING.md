@@ -40,18 +40,22 @@ Zo zet je het aan:
 
 1. **Nieuw script plakken.** In de sheet: Uitbreidingen → Apps Script, alles vervangen door de nieuwe
    [`apps-script.gs`](apps-script.gs) en opslaan.
-2. **Scripteigenschappen** (Projectinstellingen → Scripteigenschappen → toevoegen):
+2. **Scripteigenschap** (Projectinstellingen → Scripteigenschappen → toevoegen):
    - `BEHEERCODE`: een eigen code van minstens 6 tekens, **niet** gelijk aan de groepscode. Daarmee beheer je de telefoons.
-   - `MELD_URL`: `https://script.google.com/macros/s/AKfycbwvpJ9aJ9BlLKfXnX-a8X6Hk7NOIiJP6vvBKVMMVMqVA5obgfalAXxWQtTRpVGwgNUptQ/exec`
-     (het script van de Perceelkaart: dat stuurt de pushmelding en de mail).
-   - `MELD_CODE`: de **BEHEERCODE van de Perceelkaart-groep** (niet die van de Zaaihulp).
-   Zonder `MELD_URL`/`MELD_CODE` werkt het ook: dan krijg je bij een nieuwe telefoon zelf een mail van dit script.
+   - `MELD_URL` en `MELD_CODE` zijn **niet meer nodig**: de Zaaihulp doet zijn meldingen nu zelf, los van de Perceelkaart.
+     Staan ze er nog, dan mag je ze weghalen (prullenbakje achter de eigenschap). Laat je ze staan, dan negeert het script ze.
 3. **`beheerInstellen` uitvoeren:** kies bovenaan in de editor de functie `beheerInstellen` en klik op *Uitvoeren*.
-   Dat maakt het blad **apparaten** (met iedereen die al meedeed, op *toegestaan*) en Google vraagt toestemming voor
-   mail en externe verzoeken: kies je account → *Geavanceerd* → *Ga naar …* → *Toestaan*.
+   Dat maakt het blad **apparaten** (met iedereen die al meedeed, op *toegestaan*), het blad **beheer** (de telefoons die
+   een melding krijgen) en de eigen sleutel voor de pushmeldingen (scripteigenschappen `VAPID_D` en `VAPID_PUB`: niet
+   aanpassen of weghalen, anders moet je de meldingen opnieuw aanzetten). Google vraagt toestemming voor mail en externe
+   verzoeken: kies je account → *Geavanceerd* → *Ga naar …* → *Toestaan*.
+   Je mag `beheerInstellen` gerust nog een keer uitvoeren: wat er al is (telefoons, statussen, sleutel, overgang) blijft staan.
 4. **Nieuwe versie uitrollen:** Implementeren → *Implementaties beheren* → potloodje → Versie: **Nieuwe versie** →
    Implementeren. Zo blijft de URL hetzelfde.
 5. **In de beheerapp:** **+ Groep** → kies **Zaaihulp** (de URL staat er al) → vul de beheercode van de Zaaihulp in.
+6. **Meldingen aanzetten:** kies in de beheerapp de groep **Zaaihulp** en tik bij *Meldingen op deze telefoon* op
+   **Meldingen aan**. Tik daarna op **Testmelding**: binnen een paar seconden komt er een melding "Zaaihulp: testmelding".
+   Doe dit op elke telefoon waarop je meldingen wilt.
 
 Hoe het daarna werkt:
 - De eerste **14 dagen** (overgang) worden telefoons die nog niet bekend zijn vanzelf toegestaan, zodat iedereen die al
@@ -64,6 +68,10 @@ Hoe het daarna werkt:
   langs kwam. De status kun je daar ook met de hand veranderen (`toegestaan`, `wacht` of `geblokkeerd`).
 - Na 10 verkeerde beheercodes binnen een uur is het beheer een uur dicht (ook met de goede code) en krijg je een mail.
   De app zelf werkt dan gewoon door.
+- **Meldingen** bij een nieuwe telefoon komen van dit script zelf: een pushmelding op de telefoons die bij de Zaaihulp
+  meldingen aan hebben (blad **beheer**), en een mail naar jou (uit te zetten in de beheerapp). Mislukt de push, dan komt
+  de mail gewoon, en andersom. Ze staan ook een week in de lijst van berichten die de beheerapp ophaalt. Gaat er iets mis
+  met de Perceelkaart, dan merkt de Zaaihulp daar niks van.
 
 ## Beheer
 - Alles staat in het blad **data**. Kolom *omschrijving* is leesbaar, kolom *data* is voor de app.
