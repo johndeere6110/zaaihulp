@@ -209,12 +209,15 @@ function doPost(e) {
 
 // ---------- Beheer (de beheerapp, met de BEHEERCODE) ----------
 // Acties: lijst (standaard), zet {apparaat, status}, weg {apparaat}, instelling {nieuw, mail}, overgangStop,
-// abonnement {abonnement} (pushmeldingen aan voor deze telefoon), afmelden {endpoint}, test (testmelding).
+// abonnement {abonnement} (pushmeldingen aan voor deze telefoon), afmelden {endpoint}, test (testmelding),
+// berichten {sinds} (de berichten van na dat moment, zonder lijst).
 // Antwoord altijd de lijst, met vapid (openbare sleutel voor het abonnement) en aangemeld (staat endpoint in blad beheer).
 // "namen" = aantal actieve regels in blad data van dat apparaat.
 function beheer_(b) {
   const bt = beheerToegang_(b.beheer);
   if (bt.fout) return antwoord_({ ok: false, fout: bt.fout, tot: bt.tot });
+  // Berichten ophalen met een POST (de beheerapp zet de beheercode dan niet in het webadres); zelfde als ?beheer=&berichten=
+  if (b.actie === 'berichten') return antwoord_({ ok: true, berichten: berichtenSinds_(Number(b.sinds || 0)) });
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
