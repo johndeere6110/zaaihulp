@@ -57,7 +57,7 @@ Gebruik op een iPhone altijd het icoon op het beginscherm, niet los Safari: dan 
 ## Voor wie eraan werkt
 
 - **Alles in `index.html`:** HTML, CSS en JavaScript in één bestand. Geen build-stap, geen frameworks.
-- **`sw.js`:** de service worker voor offline gebruik. **Verhoog bij elke wijziging het versienummer** (`zaaihulp-v98` → `v99`), anders krijgen telefoons de update niet. Zet `VERSIE` in `index.html` op hetzelfde nummer: dat staat onderaan het startscherm.
+- **`sw.js`:** de service worker voor offline gebruik. **Verhoog bij elke wijziging het versienummer** (`zaaihulp-v99` → `v100`), anders krijgen telefoons de update niet. Zet `VERSIE` in `index.html` op hetzelfde nummer: dat staat onderaan het startscherm.
 - **`installeren.html`:** de installatiepagina. Herkent Android, iPhone of computer.
 - **`groep/`:** het Apps Script voor de groeps-sheet en de handleiding. De web-app-URL staat in `GROEP_URL_VAST` in `index.html`.
 - **`tests/`:** automatische tests (app in een echte browser tegen een nagebootste Google-omgeving). Draaien: zie [`tests/README.md`](tests/README.md). Ze moeten groen zijn voor je pusht.

@@ -751,12 +751,12 @@ h2 .sum.warn { color: var(--warn); }
       <div class="field" id="fLKgha">
         <label for="lKgha">Gezaaid (kg/ha)</label>
         <input id="lKgha" class="num" type="text" inputmode="decimal" autocomplete="off">
-        <div class="hint">leeg = norm</div>
+        <div class="hint" id="lKghaHint">leeg = norm</div>
       </div>
       <div class="field" id="fLSpeed">
         <label for="lSpeed">Rijsnelheid (km/h)</label>
         <input id="lSpeed" class="num" type="text" inputmode="decimal" autocomplete="off">
-        <div class="hint">leeg = zoals boven</div>
+        <div class="hint" id="lSpeedHint">leeg = zoals boven</div>
       </div>
       <div class="field wide">
         <label for="lPct">Zaai-as (%) van het display</label>
@@ -912,7 +912,7 @@ h2 .sum.warn { color: var(--warn); }
 <script>
 (function () {
   const $ = id => document.getElementById(id);
-  const VERSIE = 98; // zelfde nummer als CACHE in sw.js; staat onderaan het startscherm
+  const VERSIE = 99; // zelfde nummer als CACHE in sw.js; staat onderaan het startscherm
   $("versie").textContent = "Zaaihulp versie " + VERSIE;
   let teruggezet = false;
   const store = {
@@ -1993,7 +1993,9 @@ h2 .sum.warn { color: var(--warn); }
   function kStartStand(norm) {
     const { bron, es } = kBron();
     if (!es.length || !norm) return null;
-    const uit = st => ({ st, bron }), last = es[es.length - 1];
+    const last = es[es.length - 1];
+    // ver: meer dan een kwart onder de laagste of boven de hoogste kg/ha waar een stand van bekend is
+    const uit = st => ({ st, bron, kgs: es.map(e => e.kg), ver: norm < es[0].kg * 0.75 || norm > last.kg * 1.25 });
     if (norm <= es[0].kg) return uit(es[0].st * norm / es[0].kg);
     if (norm >= last.kg) return uit(last.st * norm / last.kg);
     const i = es.findIndex(e => norm <= e.kg), a = es[i - 1], b = es[i];
@@ -2051,6 +2053,12 @@ h2 .sum.warn { color: var(--warn); }
       if (ss != null) {
         setText($("kStand"), nl(ss.st, 1));
         $("kTop").textContent = "startstand: " + ss.bron;
+        if (ss.ver) {
+          const n = ss.kgs.length, kgTxt = (n === 1 ? nl(ss.kgs[0], 1) : nl(ss.kgs[0], 1) + "–" + nl(ss.kgs[n - 1], 1)) + " kg/ha";
+          const wat = ss.bron === "eigen proef" ? (n === 1 ? "je proef" : "je proeven") : ss.bron === "groep" ? (n === 1 ? "de proef uit de groep" : "de proeven uit de groep") : n === 1 ? "de waarde uit de tabel" : "de waarden uit de tabel";
+          adv.innerHTML = '<div style="color:var(--warn)">De norm ligt ver van ' + wat + ' (' + kgTxt + '). De afgifte loopt niet altijd recht op met de stand, dus deze schatting kan flink afwijken. Doe zeker een afdraaiproef en bewaar die.</div>';
+          adv.hidden = false;
+        }
         note.textContent = "Daarna afdraaien: op norm " + wt(want) + " voor " + areaTxt + ".";
       } else {
         setText($("kStand"), "–");
@@ -2231,10 +2239,12 @@ h2 .sum.warn { color: var(--warn); }
     if (String(ap.pct || "").trim() && !pctOk(ap.pct)) { flash(e.currentTarget, "Zaai-as kan 1 t/m 100 %"); $("lPct").focus(); return; }
     const old = apEdit ? apLog.find(x => x.ts === apEdit) : null;
     // Bij bewerken tellen werkbreedte en uitgangen van de regel zelf (eigen velden); die bovenin zijn van nu
-    const base = { ts: old ? old.ts : Date.now(), zaad: ap.zaad.trim(), as: ap.as, asName: asName(ap.as), asUit: (asAll().find(a => a.id === ap.as) || {}).uitTxt || "",
+    const base = { ts: old ? old.ts : Date.now(), zaad: ap.zaad.trim(), as: ap.as, asName: asName(ap.as), 
+      // zelfde rol als toen: de indeling van toen, ook als je hem later ombouwde
+      asUit: (old && old.as === ap.as ? old.asUit : (asAll().find(a => a.id === ap.as) || {}).uitTxt) || "",
       pct: ap.pct || "", uitg: (old ? apRegel.uitg : ap.uitg) || 6, note: String(ap.note || "").trim(), comp: ap.comp ? ((old && old.comp) || compTxt()) : "" };
     const entry = proef ? Object.assign(base, { type: "proef", sec: ap.sec || "60", gram: ap.gram })
-      : Object.assign(base, { kgha: ap.kgha || ap.norm || "", speed: ap.lspeed || ap.speed || "", width: (old ? apRegel.width : ap.width) || "" });
+      : Object.assign(base, { kgha: ap.kgha || (old ? "" : ap.norm) || "", speed: ap.lspeed || (old ? "" : ap.speed) || "", width: (old ? apRegel.width : ap.width) || "" });
     if (old) apLog = apLog.map(x => x === old ? entry : x); else apLog.push(entry);
     store.set("apvLog", apLog);
     setLogForm(null);
@@ -2493,7 +2503,10 @@ h2 .sum.warn { color: var(--warn); }
     $("aTabToggle").textContent = "Zaaitabel: " + (ch === "geen" ? "geen tabel" : ch !== "auto" ? ch + " (zelf gekozen)" : auto ? "automatisch (" + auto.n + ")" : ap.zaad ? "automatisch (niet gevonden)" : "automatisch");
     $("aTabHint").textContent = ch !== "auto" ? "alleen voor deze soort" : !auto ? (ap.zaad ? "niet in de tabellen; je logboek telt" : " ") : " ";
     $("aUitgSeg").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.v === +ap.uitg));
-    $("lKgha").placeholder = ap.norm || "0"; $("lSpeed").placeholder = ap.speed || "0";
+    // Nieuwe regel: leeg = wat bovenin staat. Bij bewerken blijft leeg gewoon leeg
+    $("lKgha").placeholder = apEdit ? "–" : ap.norm || "0"; $("lSpeed").placeholder = apEdit ? "–" : ap.speed || "0";
+    $("lKghaHint").textContent = apEdit ? (ap.kgha ? "\u00a0" : "nog niet ingevuld") : "leeg = norm";
+    $("lSpeedHint").textContent = apEdit ? (ap.lspeed ? "\u00a0" : "nog niet ingevuld") : "leeg = zoals boven";
     const ct = compTxt(); $("lCompTxt").textContent = ct ? "(" + ct + ")" : "(bij Mengen staat nu niks)";
     $("lNew").hidden = !apEdit; $("lSave").textContent = apEdit ? "Regel bijwerken" : "Bewaar in logboek";
     const proef = ap.lmode === "proef";
@@ -2863,7 +2876,7 @@ h2 .sum.warn { color: var(--warn); }
   // Alleen de sleutels van de Zaaihulp: de Perceelkaart staat op hetzelfde domein en deelt de opslag
   const isZaaiKey = k => /^(machine|theme|kopeg|kopegTab|zocon|zoconProf|zaadsoorten|zaadVerborgen|apvZaai|apvControle|apvLog|apvAssen|apvRolFoto|restKgPerMachine|mengRecepten|groep|groepVerstuurd|groepMeldingen|groepKloptWel|tab_(apv|zoc|kop)|(tareG|unit|log|mix|menger|restKg)(_(zoc|kop))?)$/.test(k);
   // Verwachte vorm per sleutel, om een kapotte of vreemde back-up te herkennen
-  const bkVorm = k => /^(log(_(zoc|kop))?|zaadsoorten|zaadVerborgen|kopegTab|apvLog|apvAssen|groepMeldingen|groepKloptWel)$/.test(k) ? "lijst"
+  const bkVorm = k => /^(log(_(zoc|kop))?|zaadsoorten|zaadVerborgen|kopegTab|apvLog|apvAssen|mengRecepten|groepMeldingen|groepKloptWel)$/.test(k) ? "lijst"
     : /^(menger(_(zoc|kop))?|zocon|zoconProf|kopeg|apvZaai|apvRolFoto)$/.test(k) ? "object" : null;
   // Huidige Zaaihulp-sleutels als ruwe tekst, precies zoals ze in localStorage staan
   function huidigeRuw() {
@@ -3140,16 +3153,17 @@ h2 .sum.warn { color: var(--warn); }
     try { $("bkIn").value = await f.text(); } catch (er) { bkFout("Bestand lezen lukte niet."); return; }
     toonVoorbeeld();
   });
-  // Zitten "Klopt niet" en "Klopt wel" niet in de back-up (oudere versie, of beschadigd), dan vergeten dat ze verstuurd zijn:
-  // anders denkt groepSync dat ze zijn weggehaald en trekt hij ze in de groep in. Ze komen bij het bijwerken vanzelf terug uit
-  // de groep; is het dezelfde telefoon, dan blijven ze gewoon staan (er kan er een bij zitten die nog niet verstuurd is).
-  function metMeldingen(nieuw) {
+  // Mist er een gedeeld onderdeel in de back-up (beschadigd, of een oudere versie zonder "Klopt niet" en "Klopt wel"), dan
+  // vergeten dat die regels verstuurd zijn: anders denkt groepSync dat ze zijn weggehaald en trekt hij ze in de groep in.
+  // Ze komen bij het bijwerken vanzelf terug uit de groep. Meldingen blijven op dezelfde telefoon gewoon staan (er kan er
+  // een bij zitten die nog niet verstuurd is).
+  const GEDEELD = { apvLog: "apv:", zoconProf: "zoc:", kopegTab: "kop:", mengRecepten: "recept:", zaadsoorten: "soort:", groepMeldingen: "melding:", groepKloptWel: "klopt:" };
+  function zonderIntrekken(nieuw) {
     const uit = Object.assign({}, nieuw), lees = k => { try { return JSON.parse(uit[k]) || {}; } catch (e) { return {}; } };
-    [["groepMeldingen", "melding:"], ["groepKloptWel", "klopt:"]].forEach(([k, soort]) => {
-      if (k in uit) return;
-      if (uit.groepVerstuurd) uit.groepVerstuurd = JSON.stringify(Object.fromEntries(Object.entries(lees("groepVerstuurd")).filter(([id]) => !id.startsWith(soort))));
-      const hier = localStorage.getItem(k);
-      if (hier !== null && lees("groep").apparaat === groep.apparaat) uit[k] = hier;
+    const mist = Object.keys(GEDEELD).filter(k => !(k in uit));
+    if (uit.groepVerstuurd) uit.groepVerstuurd = JSON.stringify(Object.fromEntries(Object.entries(lees("groepVerstuurd")).filter(([id]) => !mist.some(k => id.startsWith(GEDEELD[k])))));
+    if (lees("groep").apparaat === groep.apparaat) ["groepMeldingen", "groepKloptWel"].forEach(k => {
+      const hier = localStorage.getItem(k); if (mist.includes(k) && hier !== null) uit[k] = hier;
     });
     return uit;
   }
@@ -3157,7 +3171,7 @@ h2 .sum.warn { color: var(--warn); }
   function vervangData(nieuw) {
     const oud = huidigeRuw();
     const wis = () => { const weg = []; for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); if (isZaaiKey(key)) weg.push(key); } weg.forEach(k => localStorage.removeItem(k)); };
-    try { nieuw = metMeldingen(nieuw); wis(); Object.entries(nieuw).forEach(([k, v]) => localStorage.setItem(k, v)); teruggezet = true; return true; }
+    try { nieuw = zonderIntrekken(nieuw); wis(); Object.entries(nieuw).forEach(([k, v]) => localStorage.setItem(k, v)); teruggezet = true; return true; }
     catch (e) { try { wis(); Object.entries(oud).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (er) {} return false; }
   }
   // Eerst een veiligheidskopie: in de app, of (past dat niet) als bestand. Zonder kopie wordt er niks vervangen.

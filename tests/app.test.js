@@ -64,6 +64,28 @@ test("logboek: werkbreedte en uitgangen van een regel verbeteren bij bewerken", 
   await open(); await t.p.click("#lmZaai"); assert.equal(await t.p.inputValue("#lWidth"), "1,6", "proef wordt zaaien: die van bovenin staat klaar");
 });
 
+test("logboek: lege kg/ha en snelheid blijven leeg bij bewerken, tot je zelf iets invult", async () => {
+  const t = await o.telefoon({ opslag: { apvLog: [Object.assign({}, regel, { kgha: "", speed: "" })], apvZaai: boven } });
+  const open = () => inLijst(t, "aLog", "Mosterd").locator("button").first().click(), velden = () => t.p.evaluate(() => ["lKgha", "lSpeed"].map(i => document.getElementById(i).placeholder));
+  await t.zaaias(); assert.deepEqual(await velden(), ["15", "6"], "nieuwe regel: die van bovenin");
+  await open(); assert.deepEqual(await velden(), ["–", "–"]); assert.match(await t.txt("fLKgha"), /nog niet ingevuld/);
+  await t.p.fill("#lPct", "45"); await t.p.click("#lSave");
+  let [e] = await t.lees("apvLog"); assert.deepEqual([e.pct, e.kgha, e.speed], ["45", "", ""]);
+  await open(); await t.p.fill("#lKgha", "22"); await t.p.fill("#lSpeed", "7"); await t.p.click("#lSave");
+  [e] = await t.lees("apvLog"); assert.deepEqual([e.kgha, e.speed], ["22", "7"]);
+  await t.p.fill("#lPct", "40"); await t.p.click("#lSave");
+  const l = await t.lees("apvLog"); assert.deepEqual([l[1].kgha, l[1].speed], ["15", "6"], "nieuwe regel: leeg = zoals bovenin");
+});
+test("logboek: oude regel houdt de indeling van de eigen rol van toen", async () => {
+  const rol = { id: "e1", nr: "7", name: "", uit: ["d", "d", "d", "d", "d", "d"] }, oud = Object.assign({}, regel, { as: "e1", asName: "Rol 7", asUit: "E E E E E E" });
+  const t = await o.telefoon({ opslag: { apvLog: [oud], apvAssen: [rol], apvZaai: boven } });
+  const open = () => inLijst(t, "aLog", "Mosterd").locator("button").first().click();
+  await t.zaaias(); await open(); await t.p.fill("#lPct", "45"); await t.p.click("#lSave");
+  assert.equal((await t.lees("apvLog"))[0].asUit, "E E E E E E");
+  await open(); await t.p.locator("#aAsSeg button", { hasText: "ff-ff" }).click(); await t.p.click("#lSave");
+  assert.equal((await t.lees("apvLog"))[0].asUit, "", "andere zaaias: indeling van de oude rol weg");
+});
+
 // ---------- 2. Kopeg ----------
 test("punt 2: eigen proef gaat voor de praktijkwaarde, ook bij bijna dezelfde kg/ha", async () => {
   for (const kg of [40, 39.6, 40.4, 25]) {
@@ -86,6 +108,14 @@ test("punt 2: tussen twee eigen proeven rekent hij ertussenin", async () => {
   const t = await o.telefoon({ opslag: { kopegTab: [kop(AGRI, 50, 40, 1), kop(AGRI, 30, 20, 2)] } });
   assert.equal((await startstand(t, AGRI, "40"))[0], "30");
   assert.equal((await startstand(t, AGRI, "60"))[0], "48");
+});
+
+test("kopeg: waarschuwing als de norm ver van je proeven ligt", async () => {
+  const t = await o.telefoon({ opslag: { kopegTab: [kop("Klaver", 20, 10)] } }), zicht = () => t.p.locator("#kAdvice").isVisible();
+  assert.equal((await startstand(t, "Klaver", "60"))[0], "30"); assert.match(await t.txt("kAdvice"), /ver van je proef \(20 kg\/ha\)/);
+  await t.p.fill("#kNorm", "22"); assert.equal(await zicht(), false);
+  await t.p.fill("#kNorm", "8"); assert.equal(await zicht(), true);
+  await startstand(t, AGRI, "90"); assert.match(await t.txt("kAdvice"), /ver van de waarde uit de tabel \(40 kg\/ha\)/);
 });
 
 // ---------- 3. Back-up ----------
@@ -144,6 +174,17 @@ test("punt 3: terugzetten terwijl het bijwerken nog loopt trekt niks in", async 
   await t.terugzetten(bk); o.vertraging = 0;
   const v = await t.lees("groepVerstuurd"); assert.ok(!(MELD in v) && !(WEL in v));
   await t.sync(); staanAan();
+});
+test("beschadigd onderdeel in een back-up trekt geen regels in de groep in", async () => {
+  const data = { apvLog: [Object.assign({}, regel, { pct: "45" })], kopegTab: [kop("Klaver", 12, 7, 5)], zaadsoorten: ["Proefsoort"],
+    mengRecepten: [{ ts: 3, naam: "Mix", mode: "pct", comps: [{ name: "Klaver", pct: "100" }] }], zoconProf: { "geel|0|mosterd": { rol: "Geel", borstel: "0", zaad: "Mosterd", ts: 4, pts: [{ s: 8, gpm: 900, ts: 4 }] } } };
+  const t = await o.telefoon({ naam: "Jan", apparaat: "aaa", opslag: data }); await t.sync();
+  const b = JSON.parse(await t.backup()); await t.dicht(); assert.equal(o.google.blad("data").length, 5);
+  for (const k of Object.keys(data)) b.data[k] = "kapot";
+  const n = await o.telefoon(); await n.terugzetten(JSON.stringify(b)); await n.sync();
+  assert.deepEqual(o.google.blad("data").filter(r => r.weg).map(r => r.id), []);
+  // en ze komen uit de groep terug op de telefoon
+  assert.deepEqual([(await n.lees("apvLog")).length, (await n.lees("kopegTab")).length, (await n.lees("zaadsoorten")).length, (await n.lees("mengRecepten")).length, Object.keys(await n.lees("zoconProf")).length], [1, 1, 1, 1, 1]);
 });
 test("back-up terugzetten: vervangt alles, laat andere apps met rust en kan ongedaan", async () => {
   const a = await o.telefoon({ opslag: { kopegTab: [kop("Klaver", 10, 5)], apvLog: [regel], theme: "dark" } }), bk = await a.backup();
