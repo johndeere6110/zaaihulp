@@ -45,6 +45,9 @@ function blad_(naam, kop) {
   if (!sh) { sh = ss.insertSheet(naam); sh.appendRow(kop); sh.setFrozenRows(1); }
   return sh;
 }
+// Tekst die met = + - of @ begint ziet Google als formule. Een apostrof ervoor maakt er altijd tekst van; die apostrof
+// staat niet in de waarde (getValues geeft de tekst terug zoals hij was). Alles wat van een telefoon komt gaat hierdoor.
+function txt_(v) { return typeof v === 'string' && /^\s*[=+\-@']/.test(v) ? "'" + v : v; }
 function props_() { return PropertiesService.getScriptProperties(); }
 function codeOk_(c) {
   const g = props_().getProperty('GROEPSCODE');
@@ -97,7 +100,7 @@ function appBlad_() {
     const id = String(v[i][4] || '').trim();
     if (!id || al[id]) continue;
     al[id] = true;
-    sh.appendRow([id, String(v[i][3] || ''), '', 'toegestaan', v[i][5] instanceof Date ? v[i][5] : nu, v[i][5] instanceof Date ? v[i][5] : nu, 'was al lid']);
+    sh.appendRow([txt_(id), txt_(String(v[i][3] || '')), '', 'toegestaan', v[i][5] instanceof Date ? v[i][5] : nu, v[i][5] instanceof Date ? v[i][5] : nu, 'was al lid']);
   }
   if (!props_().getProperty('OVERGANG_TOT')) props_().setProperty('OVERGANG_TOT', String(Date.now() + OVERGANG_DAGEN * DAG));
   return sh;
@@ -114,14 +117,14 @@ function toegang_(info, schrijven) {
     // Oude app-versie zonder apparaat-id: alleen tijdens de overgang (daarna eerst de app bijwerken)
     if (!id) return overgang ? {} : { fout: 'wacht' };
     status = overgang ? 'toegestaan' : 'wacht';
-    sh.appendRow([id, naam, toestel, status, new Date(nu), new Date(nu), overgang ? 'vanzelf toegestaan (overgang)' : '']);
+    sh.appendRow([txt_(id), txt_(naam), txt_(toestel), status, new Date(nu), new Date(nu), overgang ? 'vanzelf toegestaan (overgang)' : '']);
     meldNieuw_(naam, toestel, status);
   } else {
     const r = v[rij - 1];
     status = STATUSSEN.indexOf(String(r[3]).trim().toLowerCase()) >= 0 ? String(r[3]).trim().toLowerCase() : 'wacht';
     const laatst = r[5] instanceof Date ? r[5].getTime() : 0;
     if ((naam && naam !== String(r[1])) || (toestel && toestel !== String(r[2])) || nu - laatst > 10 * 60000)
-      sh.getRange(rij, 2, 1, 2).setValues([[naam || String(r[1]), toestel || String(r[2])]]), sh.getRange(rij, 6).setValue(new Date(nu));
+      sh.getRange(rij, 2, 1, 2).setValues([[txt_(naam || String(r[1])), txt_(toestel || String(r[2]))]]), sh.getRange(rij, 6).setValue(new Date(nu));
   }
   if (status === 'toegestaan') return {};
   if (status === 'geblokkeerd') return { fout: 'geblokkeerd' };
@@ -175,6 +178,7 @@ function doGet(e) {
 }
 
 // Versturen: nieuwe regels erbij, bestaande bijwerken, door de telefoon weggehaalde regels op "verwijderd".
+// Een telefoon kan alleen regels wijzigen of weghalen die op zijn eigen apparaat staan; andere regels worden overgeslagen.
 // Zette jij zelf iets in "weg", dan blijft hij weg, ook als de telefoon hem later opnieuw stuurt.
 function doPost(e) {
   let b;
@@ -191,16 +195,19 @@ function doPost(e) {
     (Array.isArray(b.rijen) ? b.rijen : []).slice(0, 500).forEach(function (r) {
       if (!r || !r.id) return;
       const id = String(r.id).slice(0, 200), n = waar[id];
+      // Afzender = het apparaat van de aanvraag (daar hoort de toegang bij); een oude app-versie stuurt het alleen per regel mee
+      const van = String(b.apparaat || r.apparaat || '').trim().slice(0, 60);
+      if (n && String(v[n - 1][4]).trim() !== van) return;
       const oudWeg = n ? String(v[n - 1][6]).trim() : '';
       if (r.weg) {
-        if (n && !oudWeg) sh.getRange(n, 6, 1, 2).setValues([[new Date(), 'verwijderd']]);
+        if (n && !oudWeg) { sh.getRange(n, 6, 1, 2).setValues([[new Date(), 'verwijderd']]); v[n - 1][6] = 'verwijderd'; }
         return;
       }
       const weg = oudWeg && oudWeg !== 'verwijderd' ? oudWeg : '';
       const rij = [id, String(r.soort || '').slice(0, 20), String(r.omschrijving || '').slice(0, 300), String(r.van || '').slice(0, 40),
-        String(r.apparaat || '').slice(0, 40), new Date(), weg, JSON.stringify(r.data || {}).slice(0, 40000)];
-      if (n) sh.getRange(n, 1, 1, KOP.length).setValues([rij]);
-      else { sh.appendRow(rij); waar[id] = sh.getLastRow(); }
+        van, new Date(), weg, JSON.stringify(r.data || {}).slice(0, 40000)];
+      if (n) { sh.getRange(n, 1, 1, KOP.length).setValues([rij.map(txt_)]); v[n - 1] = rij; }
+      else { sh.appendRow(rij.map(txt_)); waar[id] = sh.getLastRow(); v[waar[id] - 1] = rij; }
     });
     overzicht_();
   } finally { lock.releaseLock(); }
@@ -238,7 +245,7 @@ function beheer_(b) {
       if (!/^https:\/\//.test(String(a.endpoint || ''))) return antwoord_({ ok: false, fout: 'abonnement' });
       const bs = blad_(BEHBLAD, BEHKOP), bv = bs.getDataRange().getValues();
       for (let i = bv.length - 1; i >= 1; i--) if (String(bv[i][0]) === a.endpoint) bs.deleteRow(i + 1);
-      bs.appendRow([String(a.endpoint), String(k.p256dh || ''), String(k.auth || ''), new Date(), '']);
+      bs.appendRow([String(a.endpoint), txt_(String(k.p256dh || '')), txt_(String(k.auth || '')), new Date(), '']);
     } else if (actie === 'afmelden') {
       const bs = blad_(BEHBLAD, BEHKOP), bv = bs.getDataRange().getValues();
       for (let i = bv.length - 1; i >= 1; i--) if (String(bv[i][0]) === String(b.endpoint || '')) bs.deleteRow(i + 1);
@@ -312,7 +319,7 @@ function schrijf_(naam, kop, rijen) {
   if (!sh) { sh = ss.insertSheet(naam); sh.setFrozenRows(1); sh.setColumnWidth(1, 140); sh.setColumnWidth(2, naam === 'goed' ? 80 : 520); sh.setColumnWidth(3, naam === 'goed' ? 520 : 160); sh.setColumnWidth(4, 150); }
   sh.clearContents();
   const alles = [kop].concat(rijen.length ? rijen : [[naam === 'goed' ? '(nog niks)' : '(niks in twijfel)', '', '', '']]);
-  sh.getRange(1, 1, alles.length, kop.length).setValues(alles);
+  sh.getRange(1, 1, alles.length, kop.length).setValues(alles.map(function (r) { return r.map(txt_); }));
 }
 // Met de hand starten vanuit de editor (eerste keer, of als je de bladen kwijt bent)
 function overzichtNu() { overzicht_(); }

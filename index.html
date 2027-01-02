@@ -900,10 +900,12 @@ h2 .sum.warn { color: var(--warn); }
 <script>
 (function () {
   const $ = id => document.getElementById(id);
+  let teruggezet = false;
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     // Lukt bewaren niet (opslag vol), dan een duidelijke melding: anders lijkt het bewaard en is het na herladen weg
     set(k, v) {
+      if (teruggezet) return; // back-up net teruggezet, de app start zo opnieuw: niet overschrijven met wat nog in het geheugen staat
       try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { const el = document.getElementById("opslagVol"); if (el) el.hidden = false; return; }
       if (GROEP_KEYS.test(k)) groepPlan(); // gedeelde gegevens veranderd: straks naar de groep
     }
@@ -938,7 +940,11 @@ h2 .sum.warn { color: var(--warn); }
     return g;
   }
   const opgeheven = (g, over, hash, ts) => { const t = g.get(over + "|" + hash); return t !== undefined && t >= (+ts || 0); };
-  function gemeldMap() {
+  // Eén beurt (updateAp): groepsgegevens en logK één keer uitrekenen en hergebruiken. Buiten een beurt wordt altijd vers gerekend.
+  let beurt = null;
+  const eens = (sleutel, reken) => { if (!beurt) return reken(); if (!beurt.has(sleutel)) beurt.set(sleutel, reken()); return beurt.get(sleutel); };
+  const gemeldMap = () => eens("gemeld", maakGemeldMap);
+  function maakGemeldMap() {
     const m = new Map();
     if (!groepActief()) return m;
     const goed = goedMap();
@@ -949,8 +955,9 @@ h2 .sum.warn { color: var(--warn); }
   }
   const gemeldOp = (m, r) => m.get(r.id + "|" + dHash(r.data));
   // Van anderen en niet als "klopt niet" gemeld: alleen die tellen mee
-  const groepVan = soort => { const m = gemeldMap(); return groepAlle(soort).filter(r => !gemeldOp(m, r)); };
-  const groepAfgekeurd = soort => { const m = gemeldMap(); return groepAlle(soort).map(r => Object.assign({}, r, { gemeld: gemeldOp(m, r) })).filter(r => r.gemeld); };
+  const groepMet = soort => eens("groep:" + soort, () => { const m = gemeldMap(); return groepAlle(soort).map(r => [r, gemeldOp(m, r)]); });
+  const groepVan = soort => groepMet(soort).filter(x => !x[1]).map(x => x[0]);
+  const groepAfgekeurd = soort => groepMet(soort).filter(x => x[1]).map(([r, g]) => Object.assign({}, r, { gemeld: g }));
   // ---------- Klopt niet ----------
   const rijTxt = r => { const d = r.data || {}, k = v => String(v).replace(".", ",");
     if (r.soort === "apv") return "APV · " + d.zaad + " · " + asName(d.as) + " · " + (d.type === "proef" ? "proef " + d.pct + " %, " + d.gram + " g in " + (d.sec || 60) + " s" : "zaaien " + d.kgha + " kg/ha, " + d.speed + " km/h, " + d.pct + " %");
@@ -1694,7 +1701,9 @@ h2 .sum.warn { color: var(--warn); }
   const profKey = () => (normK(z.rol) && normK(z.zaad)) ? [normK(z.rol), normK(z.borstel), normK(z.zaad)].join("|") : null;
   const profName = pr => pr.rol + (pr.borstel ? ", borstel " + pr.borstel : "") + ", " + pr.zaad;
   const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const dateTxt = ts => new Date(ts).toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: "numeric" });
+  // Eén vaste opmaker: toLocaleDateString maakt er elke keer een nieuwe en dat is traag bij lange lijsten
+  const datumF = new Intl.DateTimeFormat("nl-NL", { day: "numeric", month: "short", year: "numeric" });
+  const dateTxt = ts => { const d = new Date(ts); return isNaN(d) ? "Invalid Date" : datumF.format(d); };
   const mergePts = (pts, extra) => { const mp = new Map(); pts.forEach(q => mp.set(q.s, q)); if (extra) mp.set(extra.s, extra); return [...mp.values()].sort((a, b) => a.s - b.s); };
   const ptsTxt = pts => pts.map(q => q.s.toLocaleString("nl-NL")).join(", ");
 
@@ -1959,14 +1968,22 @@ h2 .sum.warn { color: var(--warn); }
     .filter(e => e.zaad && e.kg > 0 && e.st > 0 && !kCustom.some(x => x.zaad.toLowerCase() === e.zaad.toLowerCase() && x.kg === e.kg && x.st === e.st));
   const kAll = () => [...KTAB, ...kCustom, ...kGroep()];
   const kMatch = () => { const zz = String(k.zaad || "").trim().toLowerCase(); return zz ? kAll().filter(e => e.zaad.toLowerCase() === zz) : []; };
+  // Startstand: je eigen proeven, anders de groep, anders de tabel (nooit door elkaar, net als bij de Zocon).
+  // Meer standen bij precies dezelfde kg/ha: het gemiddelde.
+  function kBron() {
+    const es = kMatch().filter(e => e.kg > 0 && e.st > 0), eigen = es.filter(e => kCustom.includes(e)), gr = es.filter(e => e.groep);
+    const [bron, rij] = eigen.length ? ["eigen proef", eigen] : gr.length ? ["groep", gr] : ["tabel", es], per = new Map();
+    rij.forEach(e => per.set(e.kg, [...(per.get(e.kg) || []), e.st]));
+    return { bron, es: [...per].map(([kg, st]) => ({ kg, st: st.reduce((a, b) => a + b, 0) / st.length })).sort((a, b) => a.kg - b.kg) };
+  }
   function kStartStand(norm) {
-    const es = kMatch().slice().sort((a, b) => a.kg - b.kg);
+    const { bron, es } = kBron();
     if (!es.length || !norm) return null;
-    if (es.length === 1 || norm <= es[0].kg) return es[0].st * norm / es[0].kg;
-    const last = es[es.length - 1];
-    if (norm >= last.kg) return last.st * norm / last.kg;
-    for (let i = 1; i < es.length; i++) if (norm <= es[i].kg) { const a = es[i - 1], b = es[i]; return a.st + (b.st - a.st) * (norm - a.kg) / (b.kg - a.kg); }
-    return null;
+    const uit = st => ({ st, bron }), last = es[es.length - 1];
+    if (norm <= es[0].kg) return uit(es[0].st * norm / es[0].kg);
+    if (norm >= last.kg) return uit(last.st * norm / last.kg);
+    const i = es.findIndex(e => norm <= e.kg), a = es[i - 1], b = es[i];
+    return uit(a.st + (b.st - a.st) * (norm - a.kg) / (b.kg - a.kg));
   }
   function renderKTab() {
     const ul = $("kTabList"); ul.innerHTML = "";
@@ -2018,8 +2035,8 @@ h2 .sum.warn { color: var(--warn); }
     if (!stand || !gram) {
       const ss = kStartStand(norm);
       if (ss != null) {
-        setText($("kStand"), nl(ss, 1));
-        $("kTop").textContent = "startstand volgens tabel";
+        setText($("kStand"), nl(ss.st, 1));
+        $("kTop").textContent = "startstand: " + ss.bron;
         note.textContent = "Daarna afdraaien: op norm " + wt(want) + " voor " + areaTxt + ".";
       } else {
         setText($("kStand"), "–");
@@ -2129,7 +2146,8 @@ h2 .sum.warn { color: var(--warn); }
     return { p: pts[pts.length - 1][0], high: true };
   }
   // Eigen ervaring: kg/min per zaai-as % (omgerekend naar 6 uitgangen), gemiddeld over je logboek
-  function logK(asId) {
+  const logK = asId => eens("logK:" + asId, () => rekenLogK(asId));
+  function rekenLogK(asId) {
     const zz = normK(ap.zaad); if (!zz) return null;
     const ks = apLog.filter(e => normK(e.zaad) === zz && e.as === asId && pctOk(e.pct)).map(e => {
       const p = parse(e.pct), u = +e.uitg || 6;
@@ -2192,10 +2210,11 @@ h2 .sum.warn { color: var(--warn); }
     if (proef && (!parse(ap.pct) || !parse(ap.gram))) { flash(e.currentTarget, "Vul zaai-as % en gewicht in"); return; }
     if (String(ap.pct || "").trim() && !pctOk(ap.pct)) { flash(e.currentTarget, "Zaai-as kan 1 t/m 100 %"); $("lPct").focus(); return; }
     const old = apEdit ? apLog.find(x => x.ts === apEdit) : null;
+    // Bij bewerken blijven werkbreedte en uitgangen van de regel staan; die bovenin zijn van nu
     const base = { ts: old ? old.ts : Date.now(), zaad: ap.zaad.trim(), as: ap.as, asName: asName(ap.as), asUit: (asAll().find(a => a.id === ap.as) || {}).uitTxt || "",
-      pct: ap.pct || "", uitg: ap.uitg || 6, note: String(ap.note || "").trim(), comp: ap.comp ? ((old && old.comp) || compTxt()) : "" };
+      pct: ap.pct || "", uitg: (old ? old.uitg : ap.uitg) || 6, note: String(ap.note || "").trim(), comp: ap.comp ? ((old && old.comp) || compTxt()) : "" };
     const entry = proef ? Object.assign(base, { type: "proef", sec: ap.sec || "60", gram: ap.gram })
-      : Object.assign(base, { kgha: ap.kgha || ap.norm || "", speed: ap.lspeed || ap.speed || "", width: ap.width || "" });
+      : Object.assign(base, { kgha: ap.kgha || ap.norm || "", speed: ap.lspeed || ap.speed || "", width: (old && old.type !== "proef" ? old.width : ap.width) || "" });
     if (old) apLog = apLog.map(x => x === old ? entry : x); else apLog.push(entry);
     store.set("apvLog", apLog);
     setLogForm(null);
@@ -2356,7 +2375,7 @@ h2 .sum.warn { color: var(--warn); }
     $("aGrToggle").setAttribute("aria-pressed", !!ap.grOpen); $("aGrToggle").setAttribute("aria-expanded", !!ap.grOpen);
     $("aGrBody").hidden = !ap.grOpen;
     const ug = $("aGrList"); ug.innerHTML = "";
-    [...gr, ...grWeg].forEach(e => {
+    if (ap.grOpen) [...gr, ...grWeg].forEach(e => { // dichtgeklapt: niet opbouwen, dat scheelt bij elke toets
       const li = document.createElement("li");
       if (e._g) li.className = "gemeld"; else if (zz && normK(e.zaad) === zz) li.className = "match";
       const left = document.createElement("button"); left.type = "button";
@@ -2434,8 +2453,10 @@ h2 .sum.warn { color: var(--warn); }
     $("aAsNr").placeholder = nextNr();
   }
 
-  function updateAp() {
-    const nl = (v, d) => v.toLocaleString("nl-NL", { maximumFractionDigits: d, useGrouping: false });
+  function updateAp() { beurt = new Map(); try { rekenAp(); } finally { beurt = null; } }
+  const getalF = [0, 1, 2].map(d => new Intl.NumberFormat("nl-NL", { maximumFractionDigits: d, useGrouping: false }));
+  function rekenAp() {
+    const nl = (v, d) => getalF[d].format(v);
     if (!asAll().some(a => a.id === ap.as)) ap.as = "ff";
     // Keuzelijst zaaitabel
     const sel = $("aTab"), auto = tabAuto();
@@ -2818,9 +2839,9 @@ h2 .sum.warn { color: var(--warn); }
   const BK_APP = "zaaihulp", BK_SCHEMA = 2;
   const VEILIG_KEY = "zaaihulpVoorTerugzetten"; // veiligheidskopie van vlak voor het terugzetten
   // Alleen de sleutels van de Zaaihulp: de Perceelkaart staat op hetzelfde domein en deelt de opslag
-  const isZaaiKey = k => /^(machine|theme|kopeg|kopegTab|zocon|zoconProf|zaadsoorten|zaadVerborgen|apvZaai|apvControle|apvLog|apvAssen|apvRolFoto|restKgPerMachine|mengRecepten|groep|groepVerstuurd|tab_(apv|zoc|kop)|(tareG|unit|log|mix|menger|restKg)(_(zoc|kop))?)$/.test(k);
+  const isZaaiKey = k => /^(machine|theme|kopeg|kopegTab|zocon|zoconProf|zaadsoorten|zaadVerborgen|apvZaai|apvControle|apvLog|apvAssen|apvRolFoto|restKgPerMachine|mengRecepten|groep|groepVerstuurd|groepMeldingen|groepKloptWel|tab_(apv|zoc|kop)|(tareG|unit|log|mix|menger|restKg)(_(zoc|kop))?)$/.test(k);
   // Verwachte vorm per sleutel, om een kapotte of vreemde back-up te herkennen
-  const bkVorm = k => /^(log(_(zoc|kop))?|zaadsoorten|zaadVerborgen|kopegTab|apvLog|apvAssen)$/.test(k) ? "lijst"
+  const bkVorm = k => /^(log(_(zoc|kop))?|zaadsoorten|zaadVerborgen|kopegTab|apvLog|apvAssen|groepMeldingen|groepKloptWel)$/.test(k) ? "lijst"
     : /^(menger(_(zoc|kop))?|zocon|zoconProf|kopeg|apvZaai|apvRolFoto)$/.test(k) ? "object" : null;
   // Huidige Zaaihulp-sleutels als ruwe tekst, precies zoals ze in localStorage staan
   function huidigeRuw() {
@@ -3097,11 +3118,24 @@ h2 .sum.warn { color: var(--warn); }
     try { $("bkIn").value = await f.text(); } catch (er) { bkFout("Bestand lezen lukte niet."); return; }
     toonVoorbeeld();
   });
+  // Zitten "Klopt niet" en "Klopt wel" niet in de back-up (oudere versie, of beschadigd), dan vergeten dat ze verstuurd zijn:
+  // anders denkt groepSync dat ze zijn weggehaald en trekt hij ze in de groep in. Ze komen bij het bijwerken vanzelf terug uit
+  // de groep; is het dezelfde telefoon, dan blijven ze gewoon staan (er kan er een bij zitten die nog niet verstuurd is).
+  function metMeldingen(nieuw) {
+    const uit = Object.assign({}, nieuw), lees = k => { try { return JSON.parse(uit[k]) || {}; } catch (e) { return {}; } };
+    [["groepMeldingen", "melding:"], ["groepKloptWel", "klopt:"]].forEach(([k, soort]) => {
+      if (k in uit) return;
+      if (uit.groepVerstuurd) uit.groepVerstuurd = JSON.stringify(Object.fromEntries(Object.entries(lees("groepVerstuurd")).filter(([id]) => !id.startsWith(soort))));
+      const hier = localStorage.getItem(k);
+      if (hier !== null && lees("groep").apparaat === groep.apparaat) uit[k] = hier;
+    });
+    return uit;
+  }
   // Vervangt alle Zaaihulp-sleutels; mislukt het halverwege (opslag vol), dan komt de oude toestand terug
   function vervangData(nieuw) {
     const oud = huidigeRuw();
     const wis = () => { const weg = []; for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); if (isZaaiKey(key)) weg.push(key); } weg.forEach(k => localStorage.removeItem(k)); };
-    try { wis(); Object.entries(nieuw).forEach(([k, v]) => localStorage.setItem(k, v)); return true; }
+    try { nieuw = metMeldingen(nieuw); wis(); Object.entries(nieuw).forEach(([k, v]) => localStorage.setItem(k, v)); teruggezet = true; return true; }
     catch (e) { try { wis(); Object.entries(oud).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (er) {} return false; }
   }
   // Eerst een veiligheidskopie: in de app, of (past dat niet) als bestand. Zonder kopie wordt er niks vervangen.

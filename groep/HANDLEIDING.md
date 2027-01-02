@@ -96,6 +96,8 @@ Hoe het daarna werkt:
   of zet bij de melding iets in kolom **weg**. Klopt de regel volgens de eigenaar wél, dan tikt hij op **Klopt wel**
   (Instellingen → Groep): er komt een regel met soort `klopt` bij en de melding telt niet meer. Alleen het apparaat van
   de eigenaar kan dat. Meldt iemand hem daarna opnieuw, dan geldt die nieuwe melding weer.
+- **Alleen eigen regels:** een telefoon kan alleen regels wijzigen of weghalen die op zijn eigen apparaat staan (kolom
+  *apparaat*). Stuurt hij iets over een regel van een ander, dan slaat het script dat over.
 - Haalt iemand op zijn telefoon iets weg, dan zet de app zelf `verwijderd` in kolom *weg*.
 - **Definitief opruimen:** een regel met `verwijderd` mag je helemaal weghalen (rechtsklik op het rijnummer → *Rij
   verwijderen*). Hij staat op die telefoon al niet meer, dus hij komt niet terug. Alleen een oude back-up terugzetten

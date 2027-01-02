@@ -1,0 +1,6 @@
+{
+  "name": "zaaihulp-tests",
+  "private": true,
+  "scripts": { "test": "node --test app.test.js script.test.js" },
+  "devDependencies": { "playwright": "1.63.0" }
+}
