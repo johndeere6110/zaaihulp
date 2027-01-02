@@ -16,6 +16,11 @@ const anderStuurt = (app, regels) => assert.equal(o.google.post({ code: "test-gr
 const startstand = async (t, zaad, norm) => { await t.kopeg(); await t.p.selectOption("#kZaadPick select", zaad); await t.p.fill("#kNorm", norm); return [await t.txt("kStand"), await t.txt("kTop")]; };
 const inLijst = (t, lijst, tekst) => t.p.locator("#" + lijst + " li", { hasText: tekst });
 
+test("versienummer op het startscherm is gelijk aan dat in sw.js", async () => {
+  const sw = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8").match(/"zaaihulp-v(\d+)"/)[1], t = await o.telefoon();
+  assert.equal(await t.txt("versie"), "Zaaihulp versie " + sw); assert.ok(await t.p.locator("#versie").isVisible());
+});
+
 // ---------- 1. APV-logboek ----------
 const regel = { ts: 1700000000000, zaad: "Mosterd", as: "ff", asName: "ff-ff (alles fijn)", asUit: "", pct: "", uitg: 3, note: "", comp: "", kgha: "20", speed: "8", width: "3" };
 const boven = { zaad: "Mosterd", norm: "15", speed: "6", width: "1,6", uitg: 6 };
@@ -38,6 +43,25 @@ test("punt 1: afdraaiproef bewerken houdt de uitgangen, een nieuwe regel krijgt 
   let l = await t.lees("apvLog"); assert.deepEqual([l[0].gram, l[0].uitg], ["510", 3]);
   await t.p.click("#lmZaai"); await t.p.fill("#lPct", "40"); await t.p.click("#lSave");
   l = await t.lees("apvLog"); assert.deepEqual([l[1].width, l[1].uitg, l[1].kgha, l[1].speed], ["1,6", 6, "15", "6"]);
+});
+
+test("logboek: werkbreedte en uitgangen van een regel verbeteren bij bewerken", async () => {
+  const t = await o.telefoon({ opslag: { apvLog: [regel], apvZaai: boven } }), zicht = id => t.p.locator("#" + id).isVisible();
+  const open = () => inLijst(t, "aLog", "Mosterd").locator("button").first().click();
+  const uitg = () => t.p.locator('#lUitgSeg [aria-pressed="true"]').innerText();
+  await t.zaaias(); assert.deepEqual([await zicht("fLWidth"), await zicht("fLUitg")], [false, false], "niet bij een nieuwe regel");
+  await open(); assert.deepEqual([await t.p.inputValue("#lWidth"), await uitg()], ["3", "3"]);
+  await t.p.fill("#lWidth", "2,5"); await t.p.click('#lUitgSeg [data-v="5"]'); await t.p.click("#lSave");
+  let [e] = await t.lees("apvLog"); assert.deepEqual([e.width, e.uitg], ["2,5", 5]);
+  const ap = await t.lees("apvZaai"); assert.deepEqual([ap.width, ap.uitg], ["1,6", 6], "bovenin verandert niet");
+  assert.equal(await zicht("fLUitg"), false, "weg na het bewaren");
+  // Aanpassen en dan toch Nieuwe regel: niks veranderd
+  await open(); await t.p.fill("#lWidth", "9"); await t.p.click("#lNew"); await open(); assert.equal(await t.p.inputValue("#lWidth"), "2,5");
+  // Afdraaiproef: wel uitgangen, geen werkbreedte
+  await t.p.click("#lmProef"); assert.deepEqual([await zicht("fLWidth"), await zicht("fLUitg")], [false, true]);
+  await t.p.fill("#lPct", "50"); await t.p.fill("#lGram", "500"); await t.p.click("#lSave");
+  [e] = await t.lees("apvLog"); assert.deepEqual([e.type, e.uitg], ["proef", 5]);
+  await open(); await t.p.click("#lmZaai"); assert.equal(await t.p.inputValue("#lWidth"), "1,6", "proef wordt zaaien: die van bovenin staat klaar");
 });
 
 // ---------- 2. Kopeg ----------

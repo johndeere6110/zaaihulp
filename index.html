@@ -309,6 +309,7 @@ h2 .sum.warn { color: var(--warn); }
         <div class="row" style="margin-top:10px"><button type="button" class="btn" id="instMet">Stuur installatielink</button><button type="button" class="btn" id="instZonder" hidden>Zonder groep</button></div></div>
       <a class="mach ander" href="../perceelkaart/"><span class="mn">Perceelkaart →</span><span class="md">Aparte app: percelen en ha, bufferstroken, spuitsporen, zaaiplan mais en AB-lijnen</span></a>
     </div>
+    <p class="small" id="versie" style="text-align:center"></p>
   </section>
 
   <!-- INSTELLINGEN: groep en delen, back-up en opslag, soortenlijst -->
@@ -762,6 +763,17 @@ h2 .sum.warn { color: var(--warn); }
         <input id="lPct" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="–">
         <div class="hint" id="lPctHint">mag later</div>
       </div>
+      <div class="field wide" id="fLWidth" hidden>
+        <label for="lWidth">Werkbreedte (m)</label>
+        <input id="lWidth" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="–">
+        <div class="hint">van deze regel</div>
+      </div>
+      <div class="field wide" id="fLUitg" hidden>
+        <label>Uitgangen</label>
+        <div class="seg full uitg" role="group" aria-label="Uitgangen van deze regel" id="lUitgSeg">
+          <button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button><button type="button" data-v="6">6</button>
+        </div>
+      </div>
       <div class="field" id="fLSec" hidden>
         <label for="lSec">Tijd (s)</label>
         <input id="lSec" class="num" type="text" inputmode="numeric" autocomplete="off" placeholder="60">
@@ -900,6 +912,8 @@ h2 .sum.warn { color: var(--warn); }
 <script>
 (function () {
   const $ = id => document.getElementById(id);
+  const VERSIE = 98; // zelfde nummer als CACHE in sw.js; staat onderaan het startscherm
+  $("versie").textContent = "Zaaihulp versie " + VERSIE;
   let teruggezet = false;
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -2121,6 +2135,7 @@ h2 .sum.warn { color: var(--warn); }
   if (!ap.vastUit || typeof ap.vastUit !== "object" || Array.isArray(ap.vastUit)) ap.vastUit = {}; // alleen nog voor de overzetting hieronder
   const rolBasis = id => ROL_VAST.some(r => r.id + "d" === id) ? id.slice(0, -1) : id;
   let apEdit = null;
+  const apRegel = { width: "", uitg: 6 }; // werkbreedte en uitgangen van de regel die je bewerkt (los van die bovenin)
   // Gekozen zaaitabel per soort (rogge staat er niet in; dan kies je bijv. tarwe, alleen voor rogge)
   const tabChoice = () => ap.tabFor[normK(ap.zaad)] || "auto";
   // Eigen rollen: nummer, optioneel naam, per uitgang e (enkel), d (dubbel) of x (dicht)
@@ -2197,12 +2212,17 @@ h2 .sum.warn { color: var(--warn); }
   $("lFromWeeg").addEventListener("click", e => { if (!lastNet) { flash(e.currentTarget, "Nog geen netto bij Wegen"); return; } apProefGram(); });
   function setLogForm(e) {
     apEdit = e ? e.ts : null;
+    // Een afdraaiproef heeft geen werkbreedte: maak je er zaaien van, dan staat die van bovenin alvast klaar
+    apRegel.width = e ? String(e.width || (e.type === "proef" ? ap.width : "") || "") : ""; apRegel.uitg = (e && +e.uitg) || 6;
+    $("lWidth").value = apRegel.width;
     if (e) { ap.zaad = e.zaad; ap.as = e.as; ap.kgha = e.kgha || ""; ap.lspeed = e.speed || ""; ap.pct = e.pct || ""; ap.note = e.note || ""; ap.comp = !!e.comp; ap.lmode = e.type === "proef" ? "proef" : "zaai"; ap.sec = e.sec || ""; ap.gram = e.gram || ""; }
     else { ap.kgha = ""; ap.lspeed = ""; ap.pct = ""; ap.note = ""; ap.gram = ""; ap.comp = ap.compPref !== false; }
     [["lKgha", "kgha"], ["lSpeed", "lspeed"], ["lPct", "pct"], ["lNote", "note"], ["lSec", "sec"], ["lGram", "gram"]].forEach(([id, key]) => $(id).value = ap[key] || "");
     $("lComp").checked = !!ap.comp;
     saveAp(); refreshAllPickers(); updateAp();
   }
+  $("lWidth").addEventListener("input", e => { apRegel.width = e.target.value; });
+  $("lUitgSeg").querySelectorAll("button").forEach(b => b.addEventListener("click", () => { apRegel.uitg = +b.dataset.v; updateAp(); }));
   $("lNew").addEventListener("click", () => { setLogForm(null); $("lHint").textContent = ""; });
   $("lSave").addEventListener("click", e => {
     if (!String(ap.zaad || "").trim()) { flash(e.currentTarget, "Kies eerst een soort"); return; }
@@ -2210,11 +2230,11 @@ h2 .sum.warn { color: var(--warn); }
     if (proef && (!parse(ap.pct) || !parse(ap.gram))) { flash(e.currentTarget, "Vul zaai-as % en gewicht in"); return; }
     if (String(ap.pct || "").trim() && !pctOk(ap.pct)) { flash(e.currentTarget, "Zaai-as kan 1 t/m 100 %"); $("lPct").focus(); return; }
     const old = apEdit ? apLog.find(x => x.ts === apEdit) : null;
-    // Bij bewerken blijven werkbreedte en uitgangen van de regel staan; die bovenin zijn van nu
+    // Bij bewerken tellen werkbreedte en uitgangen van de regel zelf (eigen velden); die bovenin zijn van nu
     const base = { ts: old ? old.ts : Date.now(), zaad: ap.zaad.trim(), as: ap.as, asName: asName(ap.as), asUit: (asAll().find(a => a.id === ap.as) || {}).uitTxt || "",
-      pct: ap.pct || "", uitg: (old ? old.uitg : ap.uitg) || 6, note: String(ap.note || "").trim(), comp: ap.comp ? ((old && old.comp) || compTxt()) : "" };
+      pct: ap.pct || "", uitg: (old ? apRegel.uitg : ap.uitg) || 6, note: String(ap.note || "").trim(), comp: ap.comp ? ((old && old.comp) || compTxt()) : "" };
     const entry = proef ? Object.assign(base, { type: "proef", sec: ap.sec || "60", gram: ap.gram })
-      : Object.assign(base, { kgha: ap.kgha || ap.norm || "", speed: ap.lspeed || ap.speed || "", width: (old && old.type !== "proef" ? old.width : ap.width) || "" });
+      : Object.assign(base, { kgha: ap.kgha || ap.norm || "", speed: ap.lspeed || ap.speed || "", width: (old ? apRegel.width : ap.width) || "" });
     if (old) apLog = apLog.map(x => x === old ? entry : x); else apLog.push(entry);
     store.set("apvLog", apLog);
     setLogForm(null);
@@ -2478,6 +2498,8 @@ h2 .sum.warn { color: var(--warn); }
     $("lNew").hidden = !apEdit; $("lSave").textContent = apEdit ? "Regel bijwerken" : "Bewaar in logboek";
     const proef = ap.lmode === "proef";
     $("lmZaai").setAttribute("aria-pressed", !proef); $("lmProef").setAttribute("aria-pressed", proef);
+    $("fLWidth").hidden = !apEdit || proef; $("fLUitg").hidden = !apEdit;
+    $("lUitgSeg").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.v === apRegel.uitg));
     $("fLKgha").hidden = proef; $("fLSpeed").hidden = proef;
     $("fLSec").hidden = !proef; $("fLGram").hidden = !proef; $("fLFromWeeg").hidden = !proef;
     const pctFout = String(ap.pct || "").trim() && !pctOk(ap.pct);
@@ -3494,7 +3516,7 @@ h2 .sum.warn { color: var(--warn); }
   // Zachte waarschuwing bij een getal dat waarschijnlijk een tikfout is. Bewaren mag gewoon, het is alleen een "klopt dit?"
   const ZGRENS = { kgha: [0.5, 400, "kg/ha"], km: [0.5, 20, "km/h"], m: [0.5, 30, "m"] };
   const ZACHT = [["norm", "kgha"], ["kNorm", "kgha"], ["aNorm", "kgha"], ["lKgha", "kgha"], ["zNorm", "kgha"], ["cNorm", "kgha"],
-    ["aSpeed", "km"], ["lSpeed", "km"], ["zSpeed", "km"], ["width", "m"], ["aWidth", "m"], ["zWidth", "m"]]
+    ["aSpeed", "km"], ["lSpeed", "km"], ["zSpeed", "km"], ["width", "m"], ["aWidth", "m"], ["lWidth", "m"], ["zWidth", "m"]]
     .map(([id, g]) => {
       const inp = $(id); if (!inp) return null;
       const d = document.createElement("div"); d.className = "hint bkwarn"; d.hidden = true;
